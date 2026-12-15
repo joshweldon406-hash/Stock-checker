@@ -1,26 +1,64 @@
 #!/usr/bin/env python3
 """
-Stock checker: loads a product page, works out whether it's in stock,
-and sends a push notification to your phone (via the free ntfy app) when it is.
+Multi-store stock checker for the Springfield SAINT 9mm 32rd mag (ARS6032).
 
-Settings come from environment variables (set as GitHub secrets/variables):
-  NTFY_TOPIC   - your private ntfy topic name (required for alerts)
-  PRODUCT_URL  - page to watch (defaults to the Springfield 9mm 32rd mag)
-  PRODUCT_NAME - name used in the alert
+Every run it loads each store's product page, works out whether it's in stock,
+and sends a push alert to your phone (free ntfy app) for each store that has it.
+
+Setting (GitHub secret):
+  NTFY_TOPIC - your private ntfy topic name
 """
 
-import json
 import os
 import re
 import sys
 import urllib.request
 
-PRODUCT_URL = os.environ.get(
-    "PRODUCT_URL",
-    "https://store.springfield-armory.com/saint-9mm-carbine-32-rnd-magazine",
-)
-PRODUCT_NAME = os.environ.get("PRODUCT_NAME", "Springfield 9mm 32rd Colt-pattern mag")
+PRODUCT_NAME = "Springfield 9mm 32rd mag (ARS6032)"
 NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "").strip()
+
+# Each store: page to watch, text that means OUT of stock, text that means IN stock.
+# Text is matched case-insensitively. Store meta tags / structured data are checked first
+# when a store has them.
+STORES = [
+    {
+        "name": "Springfield",
+        "url": "https://store.springfield-armory.com/saint-9mm-carbine-32-rnd-magazine",
+        "out": ["notify me when avai", "out of stock"],
+        "in": [],  # relies on the page's availability meta tag
+    },
+    {
+        "name": "GritrSports",
+        "url": "https://gritrsports.com/springfield-armory-saint-9mm-32rd-magazine-ars6032",
+        "out": ["out of stock"],
+        "in": [],  # relies on the page's availability meta tag
+    },
+    {
+        "name": "Sportsman's Warehouse",
+        "url": (
+            "https://www.sportsmans.com/shooting-gear-gun-supplies/gun-parts-accessories/"
+            "gun-parts-magazines/magazines-clips/rifle-magazines/springfield-armory-colt-pattern-"
+            "black-saint-victor-9mm-luger-carbine-rifle-magazine-32-rounds/p/1797238"
+        ),
+        "out": ["notify me when in stock online"],
+        "in": ["add to cart"],
+    },
+    {
+        "name": "EuroOptic",
+        "url": "https://www.eurooptic.com/springfield-armory-saint-gear-9mm-32rd-black-magazine-ars6032-ars6032-sa",
+        # EuroOptic shows "Add to cart" even when out of stock (backorder), so only
+        # the out-of-stock sentence decides it.
+        "out": ["currently out of stock"],
+        "in": ["add to cart"],
+    },
+    {
+        "name": "Palmetto State Armory",
+        "url": "https://palmettostatearmory.com/springfield-armory-32rds-9mm-magazine-black-ars6032.html",
+        # PSA shows "Add to Cart" on related products, so use its own stock wording.
+        "out": ["out of stock online"],
+        "in": ["in stock online"],
+    },
+]
 
 HEADERS = {
     "User-Agent": (
@@ -31,6 +69,9 @@ HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 
+OUT_WORDS = ("oos", "outofstock", "out of stock", "soldout", "sold out", "discontinued", "backorder")
+IN_WORDS = ("instock", "in stock", "limitedavailability", "onlineonly")
+
 
 def fetch(url: str) -> str:
     req = urllib.request.Request(url, headers=HEADERS)
@@ -38,59 +79,48 @@ def fetch(url: str) -> str:
         return resp.read().decode("utf-8", errors="replace")
 
 
-def stock_status(html: str) -> str:
-    """Return 'in', 'out', or 'unknown'."""
-    signals = []
-
-    # 1) Meta tags, e.g. <meta property="og:availability" content="oos">
+def structured_availability(html: str):
+    """The main product's availability from meta tags or the first schema.org value."""
     for m in re.finditer(
-        r'<meta[^>]+(?:property|name)=["\'](?:og|product):availability["\'][^>]*>',
-        html,
-        re.I,
+        r'<meta[^>]+(?:property|name)=["\'](?:og|product):availability["\'][^>]*>', html, re.I
     ):
         c = re.search(r'content=["\']([^"\']+)', m.group(0), re.I)
         if c:
-            signals.append(c.group(1).lower())
+            return c.group(1).lower()
+    m = re.search(r'"availability"\s*:\s*"([^"]+)"', html, re.I)
+    if m:
+        return m.group(1).lower().rsplit("/", 1)[-1]
+    return None
 
-    # 2) Structured data, e.g. "availability": "https://schema.org/OutOfStock"
-    for m in re.finditer(r'"availability"\s*:\s*"([^"]+)"', html, re.I):
-        signals.append(m.group(1).lower())
 
-    out_words = ("oos", "outofstock", "out of stock", "soldout", "sold out", "discontinued")
-    in_words = ("instock", "in stock", "limitedavailability", "onlineonly")
-
-    norm = [s.replace("https://schema.org/", "").replace("http://schema.org/", "") for s in signals]
-    if any(any(w == s or w in s for w in out_words) for s in norm):
+def stock_status(html: str, out_markers=(), in_markers=()) -> str:
+    """Return 'in', 'out', or 'unknown'."""
+    s = structured_availability(html)
+    if s:
+        if any(w in s for w in OUT_WORDS):
+            return "out"
+        if any(w in s for w in IN_WORDS):
+            return "in"
+    low = re.sub(r"\s+", " ", html.lower())
+    if any(m in low for m in out_markers):
         return "out"
-    if any(any(w == s or w in s for w in in_words) for s in norm):
-        return "in"
-
-    # 3) Fallback: look at the page text / buttons
-    low = html.lower()
-    if re.search(r"notify me when (?:it'?s )?ava?i?a?l?able", low) or "out of stock" in low:
-        return "out"
-    if re.search(r'add to cart', low):
+    if any(m in low for m in in_markers):
         return "in"
     return "unknown"
 
 
-def notify(title: str, message: str, priority: str = "urgent", tags: str = "rotating_light") -> None:
+def notify(title: str, message: str, click: str = "", priority: str = "urgent", tags: str = "rotating_light") -> None:
     if not NTFY_TOPIC:
-        print("NTFY_TOPIC not set - skipping phone alert")
+        print("  NTFY_TOPIC not set - skipping phone alert")
         return
+    headers = {"Title": title, "Priority": priority, "Tags": tags}
+    if click:
+        headers["Click"] = click
     req = urllib.request.Request(
-        f"https://ntfy.sh/{NTFY_TOPIC}",
-        data=message.encode("utf-8"),
-        headers={
-            "Title": title,
-            "Priority": priority,
-            "Tags": tags,
-            "Click": PRODUCT_URL,
-        },
-        method="POST",
+        f"https://ntfy.sh/{NTFY_TOPIC}", data=message.encode("utf-8"), headers=headers, method="POST"
     )
     urllib.request.urlopen(req, timeout=30).read()
-    print("Alert sent")
+    print("  Alert sent")
 
 
 def main() -> int:
@@ -98,22 +128,27 @@ def main() -> int:
         notify("Test alert", "Your stock checker can reach your phone.", priority="default", tags="white_check_mark")
         return 0
 
-    try:
-        html = fetch(PRODUCT_URL)
-    except Exception as e:  # network error, blocked, etc.
-        print(f"Could not load page: {e}")
-        return 1  # GitHub marks the run failed and emails you if this keeps happening
+    problems = 0
+    for store in STORES:
+        try:
+            html = fetch(store["url"])
+            status = stock_status(html, store["out"], store["in"])
+        except Exception as e:
+            status = f"error ({e})"
+        print(f"{store['name']}: {status}")
 
-    status = stock_status(html)
-    print(f"Status: {status}")
+        if status == "in":
+            notify(
+                f"IN STOCK at {store['name']}",
+                f"{PRODUCT_NAME} is available. Tap to open the page and order 2.",
+                click=store["url"],
+            )
+        elif status != "out":
+            problems += 1
 
-    if status == "in":
-        notify(
-            f"IN STOCK: {PRODUCT_NAME}",
-            "It's back! Tap to open the page and order 2.",
-        )
-    elif status == "unknown":
-        print("Couldn't tell stock status - the page layout may have changed.")
+    # Only mark the run failed (GitHub emails you) if no store could be read at all.
+    if problems == len(STORES):
+        print("Couldn't read any store - check the log.")
         return 1
     return 0
 

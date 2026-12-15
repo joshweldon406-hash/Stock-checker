@@ -1,7 +1,14 @@
 # Stock checker – setup from your phone (about 10 minutes)
 
-This checks the Springfield 9mm 32rd mag page every ~5 minutes on GitHub's
-servers (free) and sends a loud alert to your phone when it's in stock.
+This checks the Springfield SAINT 9mm 32rd mag (ARS6032) every ~5 minutes at
+Springfield, GritrSports, Sportsman's Warehouse, EuroOptic and Palmetto State
+Armory, on GitHub's servers (free), and sends a loud alert to your phone naming
+the store that has it in stock. Tapping the alert opens that store's page.
+
+Each run's log (Actions tab → latest run → check) lists every store as
+`in`, `out`, `unknown` or `error`. A store showing `unknown` or `error` every
+time means that store's page couldn't be read and needs a fix. The store list
+is at the top of `check_stock.py`.
 
 ## 1. Get the alert app
 1. Install **ntfy** from the Play Store.
