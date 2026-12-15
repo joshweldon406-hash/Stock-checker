@@ -75,7 +75,7 @@ IN_WORDS = ("instock", "in stock", "limitedavailability", "onlineonly")
 
 def fetch(url: str) -> str:
     req = urllib.request.Request(url, headers=HEADERS)
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urllib.request.urlopen(req, timeout=20) as resp:
         return resp.read().decode("utf-8", errors="replace")
 
 
@@ -138,11 +138,15 @@ def main() -> int:
         print(f"{store['name']}: {status}")
 
         if status == "in":
-            notify(
-                f"IN STOCK at {store['name']}",
-                f"{PRODUCT_NAME} is available. Tap to open the page and order 2.",
-                click=store["url"],
-            )
+            try:
+                notify(
+                    f"IN STOCK at {store['name']}",
+                    f"{PRODUCT_NAME} is available. Tap to open the page and order 2.",
+                    click=store["url"],
+                )
+            except Exception as e:
+                print(f"  Alert failed: {e}")
+                problems += 1
         elif status != "out":
             problems += 1
 

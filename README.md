@@ -1,4 +1,4 @@
-# Stock checker – setup from your phone (about 10 minutes)5
+# Stock checker – setup from your phone (about 10 minutes)
 
 This checks the Springfield SAINT 9mm 32rd mag (ARS6032) every ~5 minutes at
 Springfield, GritrSports, Sportsman's Warehouse, EuroOptic and Palmetto State
